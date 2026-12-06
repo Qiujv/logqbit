@@ -250,10 +250,12 @@ class TestBrowserWindow:
         target = sample_records[1]
         window.show()
         try:
+            assert not window.navigation.pin_bar.isVisible()
             window.navigation.pin_record(target)
             app.processEvents()
 
             assert window.navigation._pinned_record_names == [target.path.name]
+            assert window.navigation.pin_bar.isVisible()
             buttons = window.navigation._pin_button_container.findChildren(QToolButton)
             pin_button = next(button for button in buttons if button.text() == "#1")
             assert (
@@ -270,6 +272,7 @@ class TestBrowserWindow:
 
             window._actions.shortcut_pin_record()
             assert window.navigation._pinned_record_names == []
+            assert not window.navigation.pin_bar.isVisible()
         finally:
             window.close()
 

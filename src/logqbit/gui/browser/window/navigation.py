@@ -270,6 +270,7 @@ class RecordNavigation(QWidget):
         self.log_table = self._create_log_table(self)
         layout.addWidget(self.log_table, stretch=1)
         self.pin_bar = self._create_pin_bar(self)
+        self.pin_bar.hide()
         layout.addWidget(self.pin_bar)
 
     def _create_log_table(self, parent: QWidget) -> QTableView:
@@ -494,8 +495,7 @@ class RecordNavigation(QWidget):
         if names != self._pinned_record_names:
             self._pinned_record_names = names
             self.settings_manager.save_pinned_records(self._base_dir, names)
-        if not names:
-            self._pin_button_layout.addWidget(QLabel("(none)"))
+        self.pin_bar.setVisible(bool(names))
         for name in names:
             record = records_by_name[name]
             button = QToolButton(self._pin_button_container)
