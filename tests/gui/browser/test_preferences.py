@@ -10,6 +10,13 @@ from logqbit.gui.browser.window.preferences import SettingsManager, ThemeManager
 
 
 class TestSettingsManager:
+    def test_settings_are_isolated_from_user_preferences(self, tmp_path: Path) -> None:
+        manager = SettingsManager()
+        assert Path(manager._settings.fileName()) == tmp_path / "browser-settings.ini"
+
+        manager.save_recent_directories([tmp_path])
+        assert manager.load_recent_directories() == [tmp_path]
+
     def test_update_recent_directories_can_be_disabled(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
