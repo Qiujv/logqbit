@@ -89,6 +89,40 @@ class TestTagBar:
         assert tag_bar._list.isVisible()
         tag_bar.close()
 
+    def test_drop_on_right_half_of_first_separator_fills_empty_axes(self) -> None:
+        tag_bar = TagBar()
+        tag_bar.set_columns(["x", "signal"], ["x"], ["signal"], [])
+        tag_bar._apply_roles([], ["x", "signal"], [])
+        tag_bar.show()
+        pg.QtWidgets.QApplication.processEvents()
+        widget = tag_bar._list
+        widget.setCurrentItem(widget.item(2))
+        separator_rect = widget.visualItemRect(widget.item(0))
+        point = separator_rect.center()
+        point.setX(separator_rect.right() - 1)
+
+        class Drop:
+            accepted = False
+
+            def source(self):
+                return widget
+
+            def position(self):
+                return QPointF(point)
+
+            def setDropAction(self, action):
+                self.action = action
+
+            def accept(self):
+                self.accepted = True
+
+        event = Drop()
+        widget.dropEvent(event)
+        assert event.accepted
+        assert tag_bar.axes == ["signal"]
+        assert tag_bar.fields == ["x"]
+        tag_bar.close()
+
     def test_tag_items_are_compact_but_short_tags_remain_clickable(self) -> None:
         tag_bar = TagBar()
         tag_bar.set_columns(["x", "signal"], ["x"], ["signal"], [])

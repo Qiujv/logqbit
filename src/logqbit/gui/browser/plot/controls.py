@@ -98,7 +98,26 @@ class _CompactTagDelegate(QStyledItemDelegate):
 
 
 class _TagListWidget(QListWidget):
-    """Clear the transient drag selection after every completed drag."""
+    """Support a larger drop target for an empty axes section."""
+
+    empty_axes_drop = Signal(object)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        first = self.item(0)
+        current = self.currentItem()
+        if (
+            event.source() is self
+            and first is not None
+            and first.text() == TagBar._SEP
+            and current is not None
+            and current.text() != TagBar._SEP
+            and self.visualItemRect(first).contains(event.position().toPoint())
+        ):
+            self.empty_axes_drop.emit(current)
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+            return
+        super().dropEvent(event)
 
     def startDrag(self, supported_actions) -> None:  # noqa: N802
         try:
@@ -282,6 +301,7 @@ class TagBar(QWidget):
         self._list.setContextMenuPolicy(Qt.CustomContextMenu)
         self._list.customContextMenuRequested.connect(self._show_context_menu)
         self._list.itemClicked.connect(self._toggle_item_role)
+        self._list.empty_axes_drop.connect(self._move_to_empty_axes)
 
         model = self._list.model()
         model.rowsInserted.connect(lambda *_: self._on_model_changed())
@@ -363,6 +383,15 @@ class TagBar(QWidget):
             self._popup.refresh()
         self._update_item_colors()
         self.changed.emit()
+
+    def _move_to_empty_axes(self, item: QListWidgetItem) -> None:
+        self._loading = True
+        try:
+            item = self._list.takeItem(self._list.row(item))
+            self._list.insertItem(0, item)
+        finally:
+            self._loading = False
+        self._on_model_changed()
 
     def _show_context_menu(self, pos) -> None:
         menu = QMenu(self)
