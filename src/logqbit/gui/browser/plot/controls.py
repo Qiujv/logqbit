@@ -11,7 +11,6 @@ from PySide6.QtGui import (
     QPalette,
 )
 from PySide6.QtWidgets import (
-    QCheckBox,
     QApplication,
     QHBoxLayout,
     QLabel,
@@ -19,13 +18,16 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMenu,
+    QFrame,
+    QPushButton,
+    QAbstractItemView,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
+    QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
-    QWidgetAction,
 )
 
 if TYPE_CHECKING:
@@ -105,6 +107,144 @@ class _TagListWidget(QListWidget):
             self.clearSelection()
 
 
+class _RoleList(QListWidget):
+    """Native list with role-aware moves between the popup lists."""
+
+    def __init__(self, role, panel):
+        super().__init__(panel)
+        self.role = role
+        self.panel = panel
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setTextElideMode(Qt.ElideRight)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(role != "cols")
+        self.setDragDropMode(QAbstractItemView.DragDrop)
+        self.itemClicked.connect(self._clicked)
+
+    def _clicked(self, item):
+        self.panel.move_column(
+            item.text(), self.role, "fields" if self.role == "cols" else "cols"
+        )
+
+    def dragEnterEvent(self, event):  # noqa: N802
+        if isinstance(event.source(), _RoleList) and event.source().panel is self.panel:
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):  # noqa: N802
+        if isinstance(event.source(), _RoleList) and event.source().panel is self.panel:
+            super().dragMoveEvent(event)
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):  # noqa: N802
+        source = event.source()
+        if not isinstance(source, _RoleList) or source.panel is not self.panel:
+            event.ignore()
+            return
+        item = source.currentItem()
+        if item is None:
+            event.ignore()
+            return
+        point = event.position().toPoint()
+        target = self.itemAt(point)
+        index = self.row(target) if target else self.count()
+        if target and point.y() > self.visualItemRect(target).center().y():
+            index += 1
+        self.panel.move_column(item.text(), source.role, self.role, index)
+        event.setDropAction(Qt.CopyAction)
+        event.accept()
+
+
+class _ColumnsPopup(QFrame):
+    def __init__(self, owner):
+        super().__init__(owner, Qt.Popup)
+        self.owner = owner
+        self.setFrameShape(QFrame.StyledPanel)
+        self.setWindowOpacity(0.96)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(6, 4, 6, 4)
+        outer.setSpacing(4)
+        row = QHBoxLayout()
+        row.setSpacing(3)
+        outer.addLayout(row)
+        self.lists = {}
+        for role in ("cols", "axes", "fields", "groupby"):
+            column = QVBoxLayout()
+            column.setSpacing(2)
+            header = QHBoxLayout()
+            header.setContentsMargins(0, 0, 0, 0)
+            header.addWidget(QLabel(role))
+            if role == "groupby":
+                header.addStretch()
+                self.close_button = QToolButton()
+                self.close_button.setArrowType(Qt.UpArrow)
+                self.close_button.setFixedSize(owner.columns_button.size())
+                self.close_button.setToolTip("Close plot column settings")
+                self.close_button.clicked.connect(self.close)
+                header.addWidget(self.close_button)
+            column.addLayout(header)
+            widget = _RoleList(role, self)
+            self.lists[role] = widget
+            column.addWidget(widget)
+            row.addLayout(column, 1)
+        self.save_button = QPushButton("Save")
+        self.save_button.clicked.connect(owner.save_clicked.emit)
+        outer.addWidget(self.save_button, alignment=Qt.AlignRight)
+
+    def refresh(self):
+        owner = self.owner
+        roles = {"axes": owner.axes, "fields": owner.fields, "groupby": owner.groupby}
+        used = set(sum(roles.values(), []))
+        roles["cols"] = [name for name in owner._columns if name not in used]
+        for role, widget in self.lists.items():
+            widget.clear()
+            for name in roles[role]:
+                item = QListWidgetItem(name)
+                item.setToolTip(name)
+                widget.addItem(item)
+        max_count = max((widget.count() for widget in self.lists.values()), default=0)
+        sample = next(iter(self.lists.values()))
+        row_height = max(sample.sizeHintForRow(0), sample.fontMetrics().height() + 4)
+        list_height = min(190, max(2, max_count) * row_height + sample.frameWidth() * 2)
+        for widget in self.lists.values():
+            widget.setFixedHeight(list_height)
+        self.save_button.setEnabled(owner.save_enabled)
+        self.save_button.setToolTip(
+            ""
+            if owner.save_enabled
+            else "Plot settings are temporary for multiple records"
+        )
+
+    def move_column(self, name, source, target, index=None):
+        roles = {
+            "axes": self.owner.axes,
+            "fields": self.owner.fields,
+            "groupby": self.owner.groupby,
+        }
+        if source == target == "cols":
+            return
+        if source != "cols":
+            old_index = roles[source].index(name)
+            roles[source].remove(name)
+            if source == target and index is not None and old_index < index:
+                index -= 1
+        if target != "cols":
+            values = roles[target]
+            values.insert(len(values) if index is None else index, name)
+        self.owner._apply_roles(roles["axes"], roles["fields"], roles["groupby"])
+
+    def hideEvent(self, event):  # noqa: N802
+        super().hideEvent(event)
+        self.owner._list.show()
+        self.owner._label.show()
+
+
 class TagBar(QWidget):
     """Assign columns to plot roles by dragging between sections."""
 
@@ -121,7 +261,8 @@ class TagBar(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 0, 4, 0)
         layout.setSpacing(self._ITEM_SPACING)
-        layout.addWidget(QLabel("axes | fields:"))
+        self._label = QLabel("axes | fields:")
+        layout.addWidget(self._label)
 
         self._list = _TagListWidget()
         self._list.setFlow(QListView.LeftToRight)
@@ -151,38 +292,75 @@ class TagBar(QWidget):
         self.save_enabled = True
         self._loading = False
         self._columns: tuple[str, ...] = ()
-        self._groupby_checks: dict[str, QCheckBox] = {}
+        self._groupby: list[str] = []
         layout.addWidget(self._list)
+        for widget in (self._label, self._list):
+            policy = widget.sizePolicy()
+            policy.setRetainSizeWhenHidden(True)
+            widget.setSizePolicy(policy)
+        self.columns_button = QToolButton()
+        self.columns_button.setArrowType(Qt.DownArrow)
+        self.columns_button.setFixedSize(22, row_height + self._list.frameWidth() * 2)
+        self.columns_button.setToolTip("Configure plot columns")
+        self.columns_button.clicked.connect(self._show_columns)
+        layout.addWidget(self.columns_button)
+        self._popup = _ColumnsPopup(self)
 
-        self.groupby_button = QToolButton()
-        self.groupby_button.setText("group by")
-        self.groupby_button.setPopupMode(QToolButton.InstantPopup)
-        self.groupby_button.setEnabled(False)
-        self.groupby_menu = QMenu(self.groupby_button)
-        self._groupby_panel = QWidget(self.groupby_menu)
-        self._groupby_layout = QVBoxLayout(self._groupby_panel)
-        self._groupby_layout.setContentsMargins(6, 4, 6, 4)
-        self._groupby_layout.setSpacing(2)
-        self._groupby_action = QWidgetAction(self.groupby_menu)
-        self._groupby_action.setDefaultWidget(self._groupby_panel)
-        self.groupby_menu.addAction(self._groupby_action)
-        self.groupby_button.setMenu(self.groupby_menu)
-        layout.addWidget(self.groupby_button)
+    def _show_columns(self):
+        self._popup.refresh()
+        plot_view = self.parentWidget() or self
+        position = plot_view.mapToGlobal(self.mapTo(plot_view, self.rect().topLeft()))
+        position.setX(plot_view.mapToGlobal(plot_view.rect().topLeft()).x())
+        self._popup.setFixedWidth(plot_view.width())
+        self._popup.adjustSize()
+        screen = QApplication.screenAt(position) or QApplication.primaryScreen()
+        if screen:
+            area = screen.availableGeometry()
+            self._popup.setFixedWidth(min(plot_view.width(), area.width()))
+            self._popup.adjustSize()
+            position.setX(
+                max(
+                    area.left(),
+                    min(position.x(), area.right() - self._popup.width() + 1),
+                )
+            )
+            position.setY(
+                max(
+                    area.top(),
+                    min(position.y(), area.bottom() - self._popup.height() + 1),
+                )
+            )
+        self._label.hide()
+        self._list.hide()
+        self._popup.move(position)
+        self._popup.show()
+
+    def _apply_roles(self, axes, fields, groupby):
+        self._groupby = list(groupby)
+        used = set(axes) | set(fields) | set(groupby)
+        ignored = [name for name in self._columns if name not in used]
+        from logqbit.catalog import PlotColumns
+
+        self._loading = True
+        try:
+            self._set_list_columns(
+                PlotColumns(tuple(axes), tuple(fields), tuple(groupby), tuple(ignored))
+            )
+        finally:
+            self._loading = False
+        self._popup.refresh()
+        self.changed.emit()
 
     def _on_model_changed(self) -> None:
         if self._loading:
             return
         self._list.clearSelection()
         axes, fields, _ = self._split()
-        conflicts = set(axes + fields).intersection(self.groupby)
-        if conflicts:
-            self._loading = True
-            try:
-                for column in conflicts:
-                    self._groupby_checks[column].setChecked(False)
-                self._update_groupby_button()
-            finally:
-                self._loading = False
+        self._groupby = [
+            name for name in self._groupby if name not in axes and name not in fields
+        ]
+        if self._popup.isVisible():
+            self._popup.refresh()
         self._update_item_colors()
         self.changed.emit()
 
@@ -270,7 +448,7 @@ class TagBar(QWidget):
         self._loading = True
         try:
             self._columns = tuple(dict.fromkeys(str(column) for column in columns))
-            self._set_groupby_options(resolved.groupby)
+            self._groupby = list(resolved.groupby)
             self._set_list_columns(resolved)
         finally:
             self._loading = False
@@ -283,51 +461,10 @@ class TagBar(QWidget):
         for name in resolved.fields:
             self._list.addItem(self._make_tag_item(name))
         self._list.addItem(self._make_sep())
-        for name in (*resolved.groupby, *resolved.ignored):
+        for name in resolved.ignored:
             item = self._make_tag_item(name)
             item.setForeground(self._GRAY)
             self._list.addItem(item)
-
-    def _set_groupby_options(self, selected: Sequence[str]) -> None:
-        while self._groupby_layout.count():
-            layout_item = self._groupby_layout.takeAt(0)
-            if widget := layout_item.widget():
-                widget.deleteLater()
-        selected_set = set(selected)
-        self._groupby_checks = {}
-        for column in self._columns:
-            checkbox = QCheckBox(column, self._groupby_panel)
-            checkbox.setChecked(column in selected_set)
-            checkbox.toggled.connect(self._on_groupby_toggled)
-            self._groupby_layout.addWidget(checkbox)
-            self._groupby_checks[column] = checkbox
-        self._update_groupby_button()
-
-    def _on_groupby_toggled(self) -> None:
-        if self._loading:
-            return
-        axes, fields, _ = self._split()
-        resolved = resolve_plot_columns(
-            self._columns,
-            axes,
-            fields,
-            self.groupby,
-        )
-        self._loading = True
-        try:
-            self._set_list_columns(resolved)
-            self._update_groupby_button()
-        finally:
-            self._loading = False
-        self.changed.emit()
-
-    def _update_groupby_button(self) -> None:
-        count = len(self.groupby)
-        self.groupby_button.setText(f"group by ({count})" if count else "group by")
-        self.groupby_button.setEnabled(bool(self._columns))
-        self.groupby_button.setToolTip(
-            ", ".join(self.groupby) if count else "Select columns used to group plots"
-        )
 
     def _split(self) -> tuple[list[str], list[str], list[str]]:
         sections: list[list[str]] = []
@@ -354,8 +491,4 @@ class TagBar(QWidget):
 
     @property
     def groupby(self) -> list[str]:
-        return [
-            column
-            for column in self._columns
-            if self._groupby_checks[column].isChecked()
-        ]
+        return list(self._groupby)

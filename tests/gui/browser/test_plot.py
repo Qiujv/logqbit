@@ -71,6 +71,24 @@ def test_viewbox_label_stays_visible_and_tracks_view_changes() -> None:
 
 
 class TestTagBar:
+    def test_columns_button_opens_and_closes_popup(self) -> None:
+        tag_bar = TagBar()
+        tag_bar.set_columns(["x", "signal", "device"], ["x"], ["signal"], ["device"])
+        tag_bar.show()
+        pg.QtWidgets.QApplication.processEvents()
+
+        tag_bar.columns_button.click()
+        pg.QtWidgets.QApplication.processEvents()
+        assert tag_bar._popup.isVisible()
+        assert not tag_bar._list.isVisible()
+        assert tag_bar._popup.lists["groupby"].item(0).text() == "device"
+
+        tag_bar._popup.close_button.click()
+        pg.QtWidgets.QApplication.processEvents()
+        assert not tag_bar._popup.isVisible()
+        assert tag_bar._list.isVisible()
+        tag_bar.close()
+
     def test_tag_items_are_compact_but_short_tags_remain_clickable(self) -> None:
         tag_bar = TagBar()
         tag_bar.set_columns(["x", "signal"], ["x"], ["signal"], [])
@@ -133,50 +151,35 @@ class TestTagBar:
         assert tag_bar.axes == ["x"]
         assert tag_bar.fields == ["signal"]
         assert tag_bar.groupby == ["device"]
-        assert tag_bar._split()[2] == ["device"]
-        assert tag_bar.groupby_button.text() == "group by (1)"
-        assert tag_bar._groupby_checks["device"].isChecked()
+        assert tag_bar._split()[2] == []
 
-    def test_groupby_dropdown_moves_columns_out_of_plot_roles(self) -> None:
+    def test_popup_moves_and_orders_roles(self) -> None:
         tag_bar = TagBar()
-        tag_bar.set_columns(
-            ["x", "signal", "device"],
-            ["x"],
-            ["signal"],
-            [],
-        )
-
-        tag_bar._groupby_checks["device"].setChecked(True)
-
-        assert tag_bar.axes == ["x"]
-        assert tag_bar.fields == ["signal"]
+        tag_bar.set_columns(["x", "signal", "device", "mode"], ["x"], ["signal"], [])
+        popup = tag_bar._popup
+        popup.move_column("device", "cols", "groupby")
+        popup.move_column("mode", "cols", "groupby", 0)
+        assert tag_bar.groupby == ["mode", "device"]
+        popup.move_column("signal", "fields", "axes", 0)
+        assert tag_bar.axes == ["signal", "x"]
+        assert tag_bar.fields == []
+        popup.move_column("mode", "groupby", "cols")
         assert tag_bar.groupby == ["device"]
-        assert tag_bar._split()[2] == ["device"]
-        assert tag_bar.groupby_button.text() == "group by (1)"
+        assert [
+            popup.lists["cols"].item(i).text()
+            for i in range(popup.lists["cols"].count())
+        ] == ["mode"]
 
-    def test_dragging_groupby_column_into_axes_unchecks_it(self) -> None:
+    def test_popup_click_assigns_and_removes(self) -> None:
         tag_bar = TagBar()
-        tag_bar.set_columns(
-            ["x", "signal", "device"],
-            ["x"],
-            ["signal"],
-            ["device"],
-        )
-        device_index = next(
-            index
-            for index in range(tag_bar._list.count())
-            if tag_bar._list.item(index).text() == "device"
-        )
-        tag_bar._loading = True
-        device_item = tag_bar._list.takeItem(device_index)
-        tag_bar._list.insertItem(0, device_item)
-        tag_bar._loading = False
-
-        tag_bar._on_model_changed()
-
-        assert tag_bar.axes == ["device", "x"]
-        assert tag_bar.groupby == []
-        assert tag_bar.groupby_button.text() == "group by"
+        tag_bar.set_columns(["x", "signal", "extra"], ["x"], ["signal"], [])
+        popup = tag_bar._popup
+        popup.refresh()
+        popup.lists["cols"]._clicked(popup.lists["cols"].item(0))
+        assert tag_bar.fields == ["signal", "extra"]
+        popup.lists["axes"]._clicked(popup.lists["axes"].item(0))
+        assert tag_bar.axes == []
+        assert popup.lists["cols"].item(0).text() == "x"
 
     def test_dragging_tag_clears_selection(self) -> None:
         tag_bar = TagBar()
@@ -248,21 +251,6 @@ class TestTagBar:
         assert tag_bar.axes == ["x"]
         assert tag_bar.fields == ["signal", "reference"]
         assert tag_bar._split()[2] == []
-
-    def test_clicking_groupby_column_moves_it_to_fields(self) -> None:
-        tag_bar = TagBar()
-        tag_bar.set_columns(
-            ["x", "signal", "device"],
-            ["x"],
-            ["signal"],
-            ["device"],
-        )
-
-        tag_bar._toggle_item_role(tag_bar._list.item(4))
-
-        assert tag_bar.axes == ["x"]
-        assert tag_bar.fields == ["signal", "device"]
-        assert tag_bar.groupby == []
 
     def test_clicking_separator_does_not_change_roles(self) -> None:
         tag_bar = TagBar()
@@ -567,9 +555,9 @@ class TestPlotViewFitAndColorBar:
         assert manager.fit_controller._result_label.anchor == QPointF(
             selection.left(), selection.bottom()
         )
-        assert manager.view_box.mapRectToScene(manager.view_box.boundingRect()).contains(
-            result_text.mapRectToScene(result_text.boundingRect())
-        )
+        assert manager.view_box.mapRectToScene(
+            manager.view_box.boundingRect()
+        ).contains(result_text.mapRectToScene(result_text.boundingRect()))
 
         manager.quadratic_fit_button.click()
         assert not manager.quadratic_fit_button.isChecked()
