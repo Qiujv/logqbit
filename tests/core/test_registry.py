@@ -251,3 +251,36 @@ def test_failed_load_does_not_poison_yaml(temp_yaml):
     temp_yaml.write_text("valid: 1\n", encoding="utf-8")
     assert reg.load()["valid"] == 1
     assert reg._yaml.parser is not original_parser
+
+
+def test_flow_mapping_key_with_spaces_is_not_wrapped(temp_yaml):
+    from ruamel.yaml.comments import CommentedMap
+
+    reg = Registry(temp_yaml)
+    sample = CommentedMap()
+    sample.fa.set_flow_style()
+    keys = [
+        "alpha",
+        "bravo charlie",
+        "delta echo foxtrot",
+        "golf hotel india",
+        "juliet",
+    ]
+    values = [
+        "one",
+        [0.0, 17.099999999999994],
+        -33,
+        1000.0,
+        [0.0, -0.3],
+    ]
+    for key, value in zip(keys, values):
+        sample[key] = value
+    reg["sample"] = sample
+
+    text = temp_yaml.read_text(encoding="utf-8")
+    assert "golf hotel india" in text
+    assert "golf hotel \n" not in text
+    assert "\n  golf hotel india: 1000.0" in text
+    assert max(len(line) for line in text.splitlines()) <= 100
+    assert reg._yaml.parser.width == 100
+    assert Registry(temp_yaml)["sample/golf hotel india"] == 1000.0

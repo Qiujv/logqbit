@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
+from ruamel.yaml.emitter import RoundTripEmitter
+from ruamel.yaml.events import ScalarEvent
 from typing_extensions import deprecated
 
 from .file_version import FileVersion
@@ -210,8 +212,42 @@ class _RecoverableYAML:
             raise
 
 
+class _NoWrapKeyEmitter(RoundTripEmitter):
+    """Do not wrap inside plain scalar mapping keys.
+
+    ``write_plain`` still breaks at spaces when the scalar crosses
+    ``best_width``, even when ``split=False`` was passed for a simple key.
+    Temporarily widening the limit for keys keeps them intact while values
+    continue to wrap at ``yaml.width``.
+    """
+
+    def write_plain(self, text, split=True):
+        if not self.simple_key_context:
+            return super().write_plain(text, split)
+        width = self.best_width
+        self.best_width = 10**9
+        try:
+            return super().write_plain(text, split)
+        finally:
+            self.best_width = width
+
+    def expect_flow_mapping_key(self):
+        if not isinstance(self.event, ScalarEvent):
+            return super().expect_flow_mapping_key()
+        width = self.best_width
+        if self.column + len(self.event.value) + 3 > width:
+            # Make the normal "column > width" check break the line before
+            # this whole key instead of letting write_plain split it.
+            self.best_width = max(0, self.column - 1)
+        try:
+            return super().expect_flow_mapping_key()
+        finally:
+            self.best_width = width
+
+
 def get_parser() -> YAML:
     yaml = YAML()
+    yaml.Emitter = _NoWrapKeyEmitter
     yaml.preserve_quotes = True
     yaml.width = 100
     # enable best_style in representer.represent_sequence.
